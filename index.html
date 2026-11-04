@@ -18,6 +18,7 @@
   <h1>SOP</h1>
   <span class="muted" id="today"></span>
   <span class="dot" id="dot"></span>
+  <button class="icon" onclick="openStats()" aria-label="統計">📈</button>
   <button class="icon" onclick="openSettings()" aria-label="設定">⚙️</button>
 </header>
 <div id="syncBanner"></div>
@@ -73,6 +74,14 @@
       <button class="secondary" onclick="sync()">立即同步</button>
       <button class="secondary" onclick="openSetup()">重設連線碼</button>
     </div>
+  </div>
+</div>
+
+<!-- Stats -->
+<div class="overlay full" id="statsPage">
+  <div class="sheet">
+    <div class="sheet-head"><div class="sheet-title">統計</div><button class="ghost inline" onclick="closeSheet('statsPage')">完成</button></div>
+    <div id="statsBody"></div>
   </div>
 </div>
 

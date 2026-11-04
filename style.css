@@ -113,6 +113,27 @@ h2 { font-size: 13px; color: var(--muted); font-weight: 600; margin: 20px 4px 8p
 .trig .field { padding: 8px 10px; }
 .trig button { width: 44px; border: 0; background: none; color: var(--ban); font-size: 18px; }
 
+/* stats */
+.yearbar { display: flex; align-items: center; justify-content: center; gap: 16px; font-size: 18px; font-weight: 600; }
+.yearbar button { width: 44px; height: 40px; border: 1px solid var(--line); border-radius: 10px; background: var(--card); font-size: 18px; }
+.yearbar button:disabled { opacity: .3; }
+.months { display: flex; gap: 6px; overflow-x: auto; margin: 10px -16px 4px; padding: 0 16px 4px; }
+.months button { flex: none; min-width: 44px; height: 36px; padding: 0 10px; border: 1px solid var(--line); border-radius: 99px; background: var(--card); font-size: 14px; }
+.months button.on { background: var(--text); color: var(--bg); border-color: var(--text); }
+.months button:disabled { opacity: .3; }
+.kpis { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 8px; }
+.delta { font-size: 12px; color: var(--muted); font-weight: 400; margin-left: 4px; }
+.chart { display: block; width: 100%; height: auto; }
+.chart .grid { stroke: var(--line); stroke-width: 1; }
+.chart .ax { fill: var(--muted); font-size: 10px; }
+.chart .selcol { fill: var(--line); opacity: .6; }
+.cap { display: flex; justify-content: space-between; gap: 8px; margin-bottom: 4px; font-size: 13px; }
+.cap b { font-weight: 600; }
+.lgd { display: flex; flex-wrap: wrap; gap: 4px 12px; margin-top: 6px; font-size: 12px; color: var(--muted); }
+.rank { display: grid; grid-template-columns: 1fr auto; gap: 2px 8px; align-items: center; padding: 6px 0; border-top: 1px solid var(--line); font-size: 14px; }
+.rank:first-child { border-top: 0; }
+.rank .bar { grid-column: 1 / -1; height: 6px; border-radius: 3px; background: var(--c); }
+
 .toast {
   position: fixed; left: 16px; right: 16px; bottom: calc(84px + env(safe-area-inset-bottom)); z-index: 50;
   display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 12px 14px;

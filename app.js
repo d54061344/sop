@@ -290,6 +290,128 @@ function cancelCheckin() {
   toast('已取消結算');
 }
 
+// ===== Stats page: year view (12 months) or one month; tapping a month in a chart drills into it =====
+const LVL = { 禁止: ['ban', '交易・禁止'], 遵守: ['warn', '交易・應遵守'], 一般: ['life', '生活'] };
+let stY = 0, stM = 0; // stM 0 = whole year
+
+function openStats() {
+  stY = Number(today().slice(0, 4));
+  stM = 0;
+  renderStats();
+  openSheet('statsPage');
+}
+function setStats(y, m) { stY = y; stM = m; renderStats(); }
+function selMonth(m) { setStats(stY, stM === m ? 0 : m); }
+
+const money = v => '$' + (v >= 1000 ? +(v / 1000).toFixed(1) + 'k' : v); // compact axis labels
+const sumFine = logs => logs.reduce((s, l) => s + (Number(l.penalty) || 0), 0);
+const rate = cs => (cs.length ? Math.round(100 * cs.filter(c => c.ok).length / cs.length) : null);
+const delta = (a, b) => (b == null || a === b ? '' : `<span class="delta">${a > b ? '↑' : '↓'}${Math.abs(a - b)}</span>`);
+
+function niceMax(v) {
+  const p = 10 ** Math.floor(Math.log10(v));
+  return [1, 2, 5, 10].map(m => m * p).find(n => n >= v);
+}
+
+// Column chart (bars or lines) over fixed categories. One y-axis only.
+function chart(labels, series, { type = 'bar', fmt = v => v, max, sel = 0, click } = {}) {
+  const W = 340, H = 150, L = 34, R = 6, T = 10, B = 20, pw = W - L - R, ph = H - T - B, cw = pw / labels.length;
+  const vals = series.flatMap(s => s.values).filter(v => v != null);
+  const top = max || niceMax(Math.max(1, ...vals));
+  const y = v => T + ph - ph * v / top;
+  let g = sel ? `<rect class="selcol" x="${L + cw * (sel - 1)}" y="${T}" width="${cw}" height="${ph}" rx="4"/>` : '';
+  [0, 0.5, 1].forEach(f => {
+    const yy = y(top * f);
+    g += `<line class="grid" x1="${L}" x2="${W - R}" y1="${yy}" y2="${yy}"/><text class="ax" x="${L - 4}" y="${yy + 3}" text-anchor="end">${fmt(+(top * f).toFixed(1))}</text>`;
+  });
+  series.forEach((s, si) => {
+    if (type === 'bar') {
+      const bw = Math.min(18, (cw - 6) / series.length);
+      s.values.forEach((v, i) => {
+        if (!v) return;
+        const x = L + cw * i + (cw - bw * series.length) / 2 + bw * si, yy = y(v), r = Math.min(4, bw / 2, T + ph - yy);
+        g += `<path fill="${s.color}" d="M${x},${T + ph}V${yy + r}Q${x},${yy} ${x + r},${yy}H${x + bw - r}Q${x + bw},${yy} ${x + bw},${yy + r}V${T + ph}Z"/>`;
+      });
+    } else {
+      const pts = s.values.map((v, i) => (v == null ? null : [L + cw * (i + 0.5), y(v)]));
+      const d = pts.reduce((d, p, i) => (p ? d + (pts[i - 1] ? 'L' : 'M') + p.map(n => n.toFixed(1)).join(',') : d), '');
+      g += `<path d="${d}" fill="none" stroke="${s.color}" stroke-width="2" stroke-linejoin="round"/>`
+        + pts.map(p => (p ? `<circle cx="${p[0]}" cy="${p[1]}" r="3.5" fill="${s.color}" stroke="var(--card)" stroke-width="2"/>` : '')).join('');
+    }
+  });
+  labels.forEach((lb, i) => {
+    g += `<text class="ax" x="${L + cw * (i + 0.5)}" y="${H - 6}" text-anchor="middle">${lb}</text>`;
+    if (click) g += `<rect x="${L + cw * i}" y="0" width="${cw}" height="${H}" fill="transparent" onclick="${click}(${i + 1})"/>`;
+  });
+  return `<svg class="chart" viewBox="0 0 ${W} ${H}">${g}</svg>`;
+}
+
+function renderStats() {
+  const ym = (y, m) => `${y}-${pad(m)}`;
+  const curYM = today().slice(0, 7), firstY = Number((S.firstDate || today()).slice(0, 4));
+  const months = [...Array(12)].map((_, i) => ym(stY, i + 1));
+  const past = k => k <= curYM;
+  const logsIn = p => S.logs.filter(l => String(l.date).startsWith(p));
+  const lvl = l => (LVL[l.level] || LVL.一般)[0];
+
+  // Period = selected month, or whole year; previous period for ↑↓ comparison.
+  const prefix = stM ? ym(stY, stM) : String(stY);
+  const prevPrefix = stM ? (stM === 1 ? ym(stY - 1, 12) : ym(stY, stM - 1)) : String(stY - 1);
+  const pLogs = logsIn(prefix), prevLogs = logsIn(prevPrefix);
+  const cumFine = sumFine(S.logs.filter(l => String(l.date).slice(0, prefix.length) <= prefix));
+  const pRate = rate(S.checkins.filter(c => String(c.date).startsWith(prefix)));
+  const prevRate = rate(S.checkins.filter(c => String(c.date).startsWith(prevPrefix)));
+
+  // Monthly series (future months = null)
+  const fineM = months.map(k => (past(k) ? sumFine(logsIn(k)) : null));
+  const cumM = months.map(k => (past(k) ? sumFine(S.logs.filter(l => String(l.date).slice(0, 7) <= k)) : null));
+  const cntM = cls => months.map(k => (past(k) ? logsIn(k).filter(l => lvl(l) === cls).length : null));
+  const rateM = months.map(k => (past(k) ? rate(S.checkins.filter(c => String(c.date).startsWith(k))) : null));
+  const mLabels = months.map((_, i) => i + 1);
+  const opt = { sel: stM, click: 'selMonth' };
+  const capVal = (vals, fmt = v => v) => (stM ? `<b>${stM} 月：${vals[stM - 1] == null ? '—' : fmt(vals[stM - 1])}</b>` : '');
+  const lineSeries = Object.values(LVL).map(([cls, name]) => ({ name, color: `var(--${cls})`, values: cntM(cls) }));
+
+  // Rule ranking (period) with change vs previous period
+  const byRule = {};
+  pLogs.forEach(l => { (byRule[l.ruleId] = byRule[l.ruleId] || { l, n: 0 }).n++; });
+  const ranking = Object.entries(byRule).map(([id, { l, n }]) => ({
+    text: (S.rules.find(r => r.id === id) || l).text || l.ruleText, cls: lvl(l), n, prev: prevLogs.filter(x => x.ruleId === id).length,
+  })).sort((a, b) => b.n - a.n);
+  const rankMax = ranking.length ? ranking[0].n : 1;
+
+  // Weekday distribution (period), Monday first
+  const wdCount = [...WEEK].map(w => pLogs.filter(l => WD[weekday(l.date)] === w).length);
+
+  const periodName = stM ? `${stY} 年 ${stM} 月` : `${stY} 年`, prevName = stM ? '上月' : '去年';
+  $('statsBody').innerHTML =
+    `<div class="yearbar"><button onclick="setStats(${stY - 1}, 0)" ${stY <= firstY ? 'disabled' : ''}>‹</button>${stY}`
+    + `<button onclick="setStats(${stY + 1}, 0)" ${stY >= Number(curYM.slice(0, 4)) ? 'disabled' : ''}>›</button></div>`
+    + `<div class="months"><button class="${stM ? '' : 'on'}" onclick="setStats(${stY}, 0)">全年</button>`
+    + months.map((k, i) => `<button class="${stM === i + 1 ? 'on' : ''}" ${past(k) ? '' : 'disabled'} onclick="setStats(${stY}, ${i + 1})">${i + 1} 月</button>`).join('') + '</div>'
+    + `<div class="kpis">`
+    + `<div class="stat"><span class="muted">違規次數</span><b>${pLogs.length}${delta(pLogs.length, prevLogs.length)}</b></div>`
+    + `<div class="stat"><span class="muted">罰金</span><b>$${sumFine(pLogs)}</b></div>`
+    + `<div class="stat"><span class="muted">累積罰金（至${stM ? '該月' : '該年'}底）</span><b>$${cumFine}</b></div>`
+    + `<div class="stat"><span class="muted">遵守率</span><b>${pRate == null ? '—' : pRate + '%'}${pRate != null && prevRate != null ? delta(pRate, prevRate).replace(/(\d+)</, '$1%<') : ''}</b></div>`
+    + `</div><div class="muted" style="margin:6px 4px 0">↑↓ 為與${prevName}相比・點圖表上的月份可切換該月</div>`
+    + `<h2>每月罰金</h2><div class="card"><div class="cap"><span></span>${capVal(fineM, v => '$' + v)}</div>`
+    + chart(mLabels, [{ color: 'var(--warn)', values: fineM }], { ...opt, fmt: money }) + '</div>'
+    + `<h2>累積罰金</h2><div class="card"><div class="cap"><span></span>${capVal(cumM, v => '$' + v)}</div>`
+    + chart(mLabels, [{ color: 'var(--text)', values: cumM }], { ...opt, type: 'line', fmt: money }) + '</div>'
+    + `<h2>每月違規次數</h2><div class="card"><div class="cap"><span></span>${stM ? `<b>${stM} 月：${lineSeries.map(s => `${s.name} ${s.values[stM - 1] ?? '—'}`).join('・')}</b>` : ''}</div>`
+    + chart(mLabels, lineSeries, { ...opt, type: 'line' })
+    + `<div class="lgd">${lineSeries.map(s => `<span><i class="sw" style="background:${s.color}"></i>${s.name}</span>`).join('')}</div></div>`
+    + `<h2>每月遵守率</h2><div class="card"><div class="cap"><span></span>${capVal(rateM, v => v + '%')}</div>`
+    + chart(mLabels, [{ color: 'var(--ok)', values: rateM }], { ...opt, type: 'line', max: 100, fmt: v => v + '%' }) + '</div>'
+    + `<h2>違規項目排行 · ${periodName}</h2><div class="card">`
+    + (ranking.length ? ranking.map(r => `<div class="rank ${r.cls}"><span>${esc(r.text)}</span><b>${r.n}${delta(r.n, r.prev)}</b>`
+      + `<i class="bar" style="width:${100 * r.n / rankMax}%"></i></div>`).join('') : '<span class="muted">這段期間沒有違規</span>')
+    + '</div>'
+    + `<h2>星期幾分布 · ${periodName}</h2><div class="card">`
+    + chart([...WEEK], [{ color: 'var(--warn)', values: wdCount }]) + '</div>';
+}
+
 // ===== Settings =====
 let trigDraft = [];
 function openSettings() {
