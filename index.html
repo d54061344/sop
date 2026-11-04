@@ -59,6 +59,12 @@
 <div class="overlay full" id="settings">
   <div class="sheet">
     <div class="sheet-head"><div class="sheet-title">設定</div><button class="ghost inline" onclick="closeSheet('settings')">完成</button></div>
+    <h2>類別（順序＝首頁分組順序）</h2>
+    <div class="card" id="catList"></div>
+    <div class="row2">
+      <button class="secondary" onclick="addCat()">＋ 新增類別</button>
+      <button class="secondary" onclick="saveCats()">儲存類別</button>
+    </div>
     <h2>規則</h2>
     <div id="ruleList"></div>
     <button class="secondary" onclick="editRule()">＋ 新增規則</button>

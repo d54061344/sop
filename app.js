@@ -5,18 +5,24 @@
 const DAY_START_HOUR = 5; // keep in sync with apps-script/Code.gs
 const WD = '日一二三四五六';  // index = Date.getDay()
 const WEEK = '一二三四五六日'; // display order
-const GROUPS = [
-  ['交易 · 絕對禁止（違反即停止當日交易，隔個交易日部位減半）', r => r.category === '交易' && r.level === '禁止', 'ban'],
-  ['交易 · 應遵守', r => r.category === '交易' && r.level !== '禁止', 'warn'],
-  ['生活', r => r.category !== '交易', 'life'],
-];
+const LEVELS = [['禁止', '🔴 絕對禁止', 'ban'], ['遵守', '🟡 應遵守', 'warn'], ['一般', '🔵 一般', 'life']]; // fixed tiers
 
 // ===== Storage =====
+// Keys are namespaced by path so several instances on one github.io origin (e.g. /sop/ and /SOP1/) don't collide.
+const NS = location.pathname.replace(/[^/]*$/, '');
+try { // one-time move of pre-namespace keys to this path
+  ['cfg', 'server', 'outbox', 'lastSync'].forEach(k => {
+    const v = localStorage.getItem(k);
+    if (v == null) return;
+    if (localStorage.getItem(NS + k) == null) localStorage.setItem(NS + k, v);
+    localStorage.removeItem(k);
+  });
+} catch {}
 const store = {
-  get(k, d) { try { const v = localStorage.getItem(k); return v ? JSON.parse(v) : d; } catch { return d; } },
-  set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} },
+  get(k, d) { try { const v = localStorage.getItem(NS + k); return v ? JSON.parse(v) : d; } catch { return d; } },
+  set(k, v) { try { localStorage.setItem(NS + k, JSON.stringify(v)); } catch {} },
 };
-const EMPTY = { rules: [], triggers: [], logs: [], checkins: [], checkinDates: [], lastBanDate: '', firstDate: '' };
+const EMPTY = { rules: [], categories: [], triggers: [], logs: [], checkins: [], checkinDates: [], firstDate: '' };
 let cfg = store.get('cfg', null);       // { url, key }
 let server = store.get('server', EMPTY);
 let outbox = store.get('outbox', []);
@@ -36,7 +42,15 @@ const weekday = d => new Date(d + 'T00:00:00Z').getUTCDay();
 const diffDays = (a, b) => Math.round((new Date(a + 'T00:00:00Z') - new Date(b + 'T00:00:00Z')) / 864e5);
 const appliesOn = (r, d) => !r.days || r.days.includes(WD[weekday(d)]);
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
-const groupCls = r => GROUPS.find(g => g[1](r))[2];
+const lvlIdx = level => { const i = LEVELS.findIndex(l => l[0] === level); return i < 0 ? 2 : i; };
+const lvlCls = level => LEVELS[lvlIdx(level)][2];
+const ruleCat = id => (S.rules.find(r => r.id === id) || {}).category || '其他';
+// Categories in their configured order, plus any used by rules but missing from the list.
+const catNames = () => {
+  const names = S.categories.map(c => c.name);
+  S.rules.forEach(r => { if (r.category && !names.includes(r.category)) names.push(r.category); });
+  return names;
+};
 const daysLabel = d => (d ? '週' + d : '每天');
 const openSheet = id => $(id).classList.add('open');
 const closeSheet = id => $(id).classList.remove('open');
@@ -51,11 +65,14 @@ function applyOp(s, op) {
   } else if (op.op === 'rule') {
     const i = s.rules.findIndex(r => r.id === op.rule.id);
     if (i < 0) s.rules.push(op.rule); else s.rules[i] = op.rule;
+  } else if (op.op === 'categories') {
+    op.list.forEach(c => { if (c.from && c.from !== c.name) s.rules.forEach(r => { if (r.category === c.from) r.category = c.name; }); });
+    s.categories = op.list.map(({ from, ...c }) => c);
   } else if (op.op === 'triggers') s.triggers = op.list;
 }
 
 function rebuild() {
-  S = JSON.parse(JSON.stringify(server));
+  S = { ...EMPTY, ...JSON.parse(JSON.stringify(server)) };
   outbox.forEach(op => applyOp(S, op));
   render();
 }
@@ -98,17 +115,25 @@ function checkinStreak(t) {
   return n;
 }
 
-function lastBanDate() {
-  return [S.lastBanDate, ...S.logs.filter(l => l.level === '禁止').map(l => l.date)].filter(Boolean).sort().pop() || '';
+// Latest absolute-ban violation date, optionally within one category.
+function lastBanDate(cat) {
+  return S.logs.filter(l => l.level === '禁止' && (!cat || ruleCat(l.ruleId) === cat)).map(l => l.date).sort().pop() || '';
 }
 
-function nextTradingDay(d) {
-  const trade = S.rules.filter(r => r.active && r.category === '交易');
+// Next day after `d` on which any active rule of the category applies (e.g. next trading day).
+function nextActiveDay(d, cat) {
+  const rs = S.rules.filter(r => r.active && r.category === cat);
   for (let i = 1; i <= 7; i++) {
     const nd = addDays(d, i);
-    if (!trade.length || trade.some(r => appliesOn(r, nd))) return nd;
+    if (!rs.length || rs.some(r => appliesOn(r, nd))) return nd;
   }
   return addDays(d, 1);
+}
+
+// Rules grouped by category (configured order), absolute-ban first within each group.
+function ruleGroups(rules) {
+  return catNames().map(name => [name, rules.filter(r => r.category === name).sort((a, b) => lvlIdx(a.level) - lvlIdx(b.level))])
+    .filter(([, rs]) => rs.length);
 }
 
 // ===== Render: home =====
@@ -119,12 +144,19 @@ function render() {
   const week = S.logs.filter(l => l.date >= weekStart);
   $('today').textContent = `${t}（${WD[weekday(t)]}）`;
 
-  const banned = todayLogs.filter(l => l.level === '禁止');
-  const lastBan = lastBanDate();
+  // Per-category banners: stopText on the violation day, nextText on that category's next applicable day.
   let banner = '';
-  if (banned.length) banner += `<div class="banner stop">⛔ 今日已違反絕對禁止規則，停止交易<br><small>${esc(banned.map(l => l.ruleText).join('、'))}</small></div>`;
-  else if (lastBan && lastBan < t && nextTradingDay(lastBan) === t) banner += `<div class="banner half">⚠️ 今日部位減半（${lastBan.slice(5)} 違反絕對禁止規則）</div>`;
+  S.categories.forEach(c => {
+    const banned = todayLogs.filter(l => l.level === '禁止' && ruleCat(l.ruleId) === c.name);
+    const last = lastBanDate(c.name);
+    if (banned.length && c.stopText) {
+      banner += `<div class="banner stop">⛔ ${esc(c.name)}：${esc(c.stopText)}<br><small>${esc(banned.map(l => l.ruleText).join('、'))}</small></div>`;
+    } else if (!banned.length && c.nextText && last && last < t && nextActiveDay(last, c.name) === t) {
+      banner += `<div class="banner half">⚠️ ${esc(c.name)}：${esc(c.nextText)}（${last.slice(5)} 違反絕對禁止規則）</div>`;
+    }
+  });
   $('banner').innerHTML = banner;
+  const lastBan = lastBanDate();
 
   const streak = checkinStreak(t);
   const zeroBan = lastBan ? diffDays(t, lastBan) : diffDays(t, S.firstDate || t);
@@ -136,12 +168,10 @@ function render() {
     ['今日違規', todayLogs.length], ['本週違規', week.length], ['本月罰金', `$${fine}`],
   ].map(([k, v]) => `<div class="stat"><span class="muted">${k}</span><b>${v}</b></div>`).join('');
 
-  $('rules').innerHTML = GROUPS.map(([title, fn, cls]) => {
-    const rs = active.filter(fn);
-    if (!rs.length) return '';
-    return `<h2>${title}</h2>` + rs.map(r => {
+  $('rules').innerHTML = ruleGroups(active).map(([name, rs]) => {
+    return `<h2>${esc(name)}</h2>` + rs.map(r => {
       const n = week.filter(l => l.ruleId === r.id).length;
-      return `<button class="rule ${cls}" onclick="openLog('${r.id}', '即時')">`
+      return `<button class="rule ${lvlCls(r.level)}" onclick="openLog('${r.id}', '即時')">`
         + `<span class="txt">${esc(r.text)}</span>${n ? `<span class="badge">${n}</span>` : ''}</button>`;
     }).join('');
   }).join('') || '<p class="muted">還沒有規則，到 ⚙️ 設定新增。</p>';
@@ -291,7 +321,6 @@ function cancelCheckin() {
 }
 
 // ===== Stats page: year view (12 months) or one month; tapping a month in a chart drills into it =====
-const LVL = { 禁止: ['ban', '交易・禁止'], 遵守: ['warn', '交易・應遵守'], 一般: ['life', '生活'] };
 let stY = 0, stM = 0; // stM 0 = whole year
 
 function openStats() {
@@ -352,7 +381,6 @@ function renderStats() {
   const months = [...Array(12)].map((_, i) => ym(stY, i + 1));
   const past = k => k <= curYM;
   const logsIn = p => S.logs.filter(l => String(l.date).startsWith(p));
-  const lvl = l => (LVL[l.level] || LVL.一般)[0];
 
   // Period = selected month, or whole year; previous period for ↑↓ comparison.
   const prefix = stM ? ym(stY, stM) : String(stY);
@@ -365,18 +393,25 @@ function renderStats() {
   // Monthly series (future months = null)
   const fineM = months.map(k => (past(k) ? sumFine(logsIn(k)) : null));
   const cumM = months.map(k => (past(k) ? sumFine(S.logs.filter(l => String(l.date).slice(0, 7) <= k)) : null));
-  const cntM = cls => months.map(k => (past(k) ? logsIn(k).filter(l => lvl(l) === cls).length : null));
+  const cntM = test => months.map(k => (past(k) ? logsIn(k).filter(l => test(ruleCat(l.ruleId))).length : null));
   const rateM = months.map(k => (past(k) ? rate(S.checkins.filter(c => String(c.date).startsWith(k))) : null));
   const mLabels = months.map((_, i) => i + 1);
   const opt = { sel: stM, click: 'selMonth' };
   const capVal = (vals, fmt = v => v) => (stM ? `<b>${stM} 月：${vals[stM - 1] == null ? '—' : fmt(vals[stM - 1])}</b>` : '');
-  const lineSeries = Object.values(LVL).map(([cls, name]) => ({ name, color: `var(--${cls})`, values: cntM(cls) }));
+  // Violation lines: top 3 categories by number of active rules; everything else summed into 其他.
+  const cats = catNames().map(n => [n, S.rules.filter(r => r.active && r.category === n).length])
+    .sort((a, b) => b[1] - a[1]).map(c => c[0]);
+  const top = cats.slice(0, 3);
+  const lineSeries = top.map((n, i) => ({ name: n, color: `var(--c${i + 1})`, values: cntM(c => c === n) }));
+  if (cats.length > 3 || S.logs.some(l => !top.includes(ruleCat(l.ruleId)))) {
+    lineSeries.push({ name: '其他', color: 'var(--c4)', values: cntM(c => !top.includes(c)) });
+  }
 
   // Rule ranking (period) with change vs previous period
   const byRule = {};
   pLogs.forEach(l => { (byRule[l.ruleId] = byRule[l.ruleId] || { l, n: 0 }).n++; });
   const ranking = Object.entries(byRule).map(([id, { l, n }]) => ({
-    text: (S.rules.find(r => r.id === id) || l).text || l.ruleText, cls: lvl(l), n, prev: prevLogs.filter(x => x.ruleId === id).length,
+    text: (S.rules.find(r => r.id === id) || l).text || l.ruleText, cls: lvlCls(l.level), n, prev: prevLogs.filter(x => x.ruleId === id).length,
   })).sort((a, b) => b.n - a.n);
   const rankMax = ranking.length ? ranking[0].n : 1;
 
@@ -399,9 +434,9 @@ function renderStats() {
     + chart(mLabels, [{ color: 'var(--warn)', values: fineM }], { ...opt, fmt: money }) + '</div>'
     + `<h2>累積罰金</h2><div class="card"><div class="cap"><span></span>${capVal(cumM, v => '$' + v)}</div>`
     + chart(mLabels, [{ color: 'var(--text)', values: cumM }], { ...opt, type: 'line', fmt: money }) + '</div>'
-    + `<h2>每月違規次數</h2><div class="card"><div class="cap"><span></span>${stM ? `<b>${stM} 月：${lineSeries.map(s => `${s.name} ${s.values[stM - 1] ?? '—'}`).join('・')}</b>` : ''}</div>`
+    + `<h2>每月違規次數</h2><div class="card"><div class="cap"><span></span>${stM ? `<b>${stM} 月：${lineSeries.map(s => `${esc(s.name)} ${s.values[stM - 1] ?? '—'}`).join('・')}</b>` : ''}</div>`
     + chart(mLabels, lineSeries, { ...opt, type: 'line' })
-    + `<div class="lgd">${lineSeries.map(s => `<span><i class="sw" style="background:${s.color}"></i>${s.name}</span>`).join('')}</div></div>`
+    + `<div class="lgd">${lineSeries.map(s => `<span><i class="sw" style="background:${s.color}"></i>${esc(s.name)}</span>`).join('')}</div></div>`
     + `<h2>每月遵守率</h2><div class="card"><div class="cap"><span></span>${capVal(rateM, v => v + '%')}</div>`
     + chart(mLabels, [{ color: 'var(--ok)', values: rateM }], { ...opt, type: 'line', max: 100, fmt: v => v + '%' }) + '</div>'
     + `<h2>違規項目排行 · ${periodName}</h2><div class="card">`
@@ -413,8 +448,10 @@ function renderStats() {
 }
 
 // ===== Settings =====
-let trigDraft = [];
+let trigDraft = [], catDraft = [];
 function openSettings() {
+  catDraft = catNames().map(name => ({ ...(S.categories.find(c => c.name === name) || { name, stopText: '', nextText: '' }), from: name }));
+  renderCatList();
   renderRuleList();
   trigDraft = S.triggers.slice();
   renderTrigList();
@@ -423,14 +460,42 @@ function openSettings() {
 }
 
 function renderRuleList() {
-  $('ruleList').innerHTML = GROUPS.map(([title, fn, cls]) => {
-    const rs = S.rules.filter(fn);
-    if (!rs.length) return '';
-    return `<div class="muted" style="margin:10px 4px 6px">${title.split('（')[0]}</div>` + rs.map(r =>
-      `<button class="rule ${cls}${r.active ? '' : ' off'}" onclick="editRule('${r.id}')"><span class="txt">${esc(r.text)}`
-      + `<span class="meta">${daysLabel(r.days)}${r.penalty ? `・罰 $${r.penalty}` : ''}${r.active ? '' : '・已停用'}</span></span>›</button>`
+  $('ruleList').innerHTML = ruleGroups(S.rules).map(([name, rs]) => {
+    return `<div class="muted" style="margin:10px 4px 6px">${esc(name)}</div>` + rs.map(r =>
+      `<button class="rule ${lvlCls(r.level)}${r.active ? '' : ' off'}" onclick="editRule('${r.id}')"><span class="txt">${esc(r.text)}`
+      + `<span class="meta">${LEVELS[lvlIdx(r.level)][1].slice(3)}・${daysLabel(r.days)}${r.penalty ? `・罰 $${r.penalty}` : ''}${r.active ? '' : '・已停用'}</span></span>›</button>`
     ).join('');
-  }).join('');
+  }).join('') || '<span class="muted">還沒有規則</span>';
+}
+
+// ----- Categories -----
+function renderCatList() {
+  $('catList').innerHTML = catDraft.map((c, i) =>
+    `<div class="catrow"><div class="trig"><input class="field" value="${esc(c.name)}" placeholder="類別名稱" oninput="catDraft[${i}].name = this.value">`
+    + `<button onclick="removeCat(${i})">✕</button></div>`
+    + `<label class="kv"><span>違反當天</span><input class="field sm" value="${esc(c.stopText)}" placeholder="選填，例：停止交易" oninput="catDraft[${i}].stopText = this.value"></label>`
+    + `<label class="kv"><span>隔天</span><input class="field sm" value="${esc(c.nextText)}" placeholder="選填，例：部位減半" oninput="catDraft[${i}].nextText = this.value"></label></div>`
+  ).join('') || '<span class="muted">還沒有類別，先新增一個（例：交易、生活）</span>';
+}
+
+function addCat() { catDraft.push({ name: '', stopText: '', nextText: '', from: '' }); renderCatList(); }
+
+function removeCat(i) {
+  const n = S.rules.filter(r => r.category === catDraft[i].from).length;
+  if (n) return toast(`此類別還有 ${n} 條規則，請先改到其他類別`);
+  catDraft.splice(i, 1);
+  renderCatList();
+}
+
+function saveCats() {
+  const list = catDraft.map(c => ({ ...c, name: c.name.trim(), stopText: c.stopText.trim(), nextText: c.nextText.trim() }));
+  if (list.some(c => !c.name)) return toast('類別名稱不能空白');
+  if (new Set(list.map(c => c.name)).size !== list.length) return toast('類別名稱不能重複');
+  commit({ op: 'categories', list });
+  catDraft = list.map(c => ({ ...c, from: c.name }));
+  renderCatList();
+  renderRuleList();
+  toast('類別已儲存');
 }
 
 function renderTrigList() {
@@ -452,7 +517,7 @@ function saveTriggers() {
 let editing = null;
 function editRule(id) {
   const r = id ? S.rules.find(x => x.id === id)
-    : { id: 'R' + uid(), category: '交易', level: '遵守', text: '', detail: '', days: '', penalty: 0, active: true };
+    : { id: 'R' + uid(), category: catNames()[0] || '', level: '遵守', text: '', detail: '', days: '', penalty: 0, active: true };
   editing = { ...r };
   $('ruleSheetTitle').textContent = id ? '編輯規則' : '新增規則';
   renderRuleForm();
@@ -473,10 +538,10 @@ function setRf(field, value) {
     set.has(value) ? set.delete(value) : set.add(value);
     editing.days = [...WEEK].filter(w => set.has(w)).join('');
   } else editing[field] = value;
-  if (editing.category === '生活') editing.level = '一般';
-  else if (editing.level === '一般') editing.level = '遵守';
   renderRuleForm();
 }
+
+function setCat(i) { readRuleForm(); editing.category = catNames()[i]; renderRuleForm(); }
 
 function renderRuleForm() {
   const r = editing;
@@ -485,8 +550,10 @@ function renderRuleForm() {
   $('ruleForm').innerHTML =
     `<span class="lbl">規則內容（要能明確判斷有沒有做到）</span><input class="field" id="rfText" value="${esc(r.text)}">`
     + `<span class="lbl">附註（選填，記錄違規時才顯示）</span><textarea class="field" id="rfDetail" rows="3">${esc(r.detail || '')}</textarea>`
-    + `<span class="lbl">類別</span>${seg('category', [['交易', '交易'], ['生活', '生活']], r.category)}`
-    + (r.category === '交易' ? `<span class="lbl">等級</span>${seg('level', [['禁止', '🔴 絕對禁止'], ['遵守', '🟡 應遵守']], r.level)}` : '')
+    + `<span class="lbl">類別</span>` + (catNames().length
+      ? `<div class="seg">${catNames().map((c, i) => `<button class="${r.category === c ? 'on' : ''}" onclick="setCat(${i})">${esc(c)}</button>`).join('')}</div>`
+      : '<span class="muted">還沒有類別，請先到設定的「類別」新增</span>')
+    + `<span class="lbl">等級</span>${seg('level', LEVELS.map(l => [l[0], l[1]]), r.level)}`
     + `<span class="lbl">結算時列出的日子（都不選＝每天）</span><div class="seg">${[...WEEK].map(w =>
       `<button class="${r.days.includes(w) ? 'on' : ''}" onclick="setRf('day', '${w}')">${w}</button>`).join('')}</div>`
     + `<span class="lbl">每次違規罰金（NT$，0＝不罰）</span><input class="field" id="rfPenalty" type="number" inputmode="numeric" min="0" value="${r.penalty || 0}">`
@@ -497,6 +564,7 @@ function saveRule() {
   readRuleForm();
   const rule = { ...editing, text: editing.text.trim(), detail: (editing.detail || '').trim(), active: editing.active === true || editing.active === 'true' };
   if (!rule.text) return toast('請輸入規則內容');
+  if (!rule.category) return toast('請先選擇類別');
   if (rule.days.length === 7) rule.days = '';
   closeSheet('ruleSheet');
   commit({ op: 'rule', rule });

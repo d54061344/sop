@@ -2,12 +2,14 @@
   --bg: #f6f6f4; --card: #fff; --text: #1c1c1e; --muted: #6e6e73; --line: #e3e3e0;
   --ban: #d93a2b; --ban-bg: #fdecea; --warn: #b7791f; --warn-bg: #fdf3e1;
   --life: #2f6f9f; --life-bg: #e8f1f8; --ok: #2e7d4f; --ok-bg: #e6f4ec;
+  --c1: #2f6f9f; --c2: #8e5bb5; --c3: #2a8f84; --c4: #8a8a8e; /* stats: per-category series, 其他 = c4 */
 }
 @media (prefers-color-scheme: dark) {
   :root {
     --bg: #121214; --card: #1d1d20; --text: #f2f2f2; --muted: #9a9aa0; --line: #2e2e33;
     --ban: #ff6b5c; --ban-bg: #3a1d1a; --warn: #f0b452; --warn-bg: #352a17;
     --life: #6fb0e0; --life-bg: #16283a; --ok: #5cc28a; --ok-bg: #15301f;
+    --c1: #6fb0e0; --c2: #b98ee0; --c3: #4fc2b4; --c4: #8a8a90;
   }
 }
 * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
@@ -111,6 +113,10 @@ h2 { font-size: 13px; color: var(--muted); font-weight: 600; margin: 20px 4px 8p
 .seg button.on { background: var(--text); color: var(--bg); border-color: var(--text); }
 .trig { display: flex; gap: 8px; margin: 4px 0; }
 .trig .field { padding: 8px 10px; }
+.catrow { padding: 8px 0; border-top: 1px solid var(--line); }
+.catrow:first-child { border-top: 0; }
+.kv { display: grid; grid-template-columns: 4.5em 1fr; align-items: center; gap: 8px; margin-top: 6px; font-size: 13px; color: var(--muted); }
+.field.sm { padding: 8px 10px; font-size: 16px; } /* 16px keeps iOS from zooming on focus */
 .trig button { width: 44px; border: 0; background: none; color: var(--ban); font-size: 18px; }
 
 /* stats */
@@ -135,7 +141,7 @@ h2 { font-size: 13px; color: var(--muted); font-weight: 600; margin: 20px 4px 8p
 .rank .bar { grid-column: 1 / -1; height: 6px; border-radius: 3px; background: var(--c); }
 
 .toast {
-  position: fixed; left: 16px; right: 16px; bottom: calc(84px + env(safe-area-inset-bottom)); z-index: 50;
+  position: fixed; left: 16px; right: 16px; top: calc(12px + env(safe-area-inset-top)); z-index: 50; /* top: keeps rule buttons below free */
   display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 12px 14px;
   border-radius: 12px; background: var(--text); color: var(--bg);
   opacity: 0; pointer-events: none; transition: opacity .2s;
