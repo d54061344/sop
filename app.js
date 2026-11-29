@@ -59,7 +59,8 @@ const signed = v => (v >= 0 ? `+$${v}` : `−$${-v}`);
 const isFinal = d => S.checkins.some(c => c.date === d && !c.draft);
 const finalDates = () => new Set(S.checkins.filter(c => !c.draft).map(c => c.date));
 const loggedOn = (id, d) => S.logs.some(l => l.ruleId === id && l.date === d);
-const dayRules = d => S.rules.filter(r => r.active && appliesOn(r, d));
+const dayRules = d => S.rules.filter(r => r.active && appliesOn(r, d)); // required at 最終結算
+const optRules = d => S.rules.filter(r => r.active && !appliesOn(r, d));  // not scheduled that day: ✓ optional
 const realCk = cs => cs.filter(c => !c.draft && c.ruleId !== BONUS_ID); // finalized per-rule rows
 const sumFine = logs => logs.reduce((s, l) => s + (Number(l.penalty) || 0), 0);
 const sumReward = cs => cs.filter(c => !c.draft && c.ok).reduce((s, c) => s + (Number(c.reward) || 0), 0);
@@ -194,7 +195,7 @@ function render() {
       const n = week.filter(l => l.ruleId === r.id).length, st = ruleStatus(r.id, t);
       return `<div class="rule row ${lvlCls(r.level)}"><button class="rbody" onclick="openLog('${r.id}', '即時')">`
         + `<span class="txt">${esc(r.text)}</span>${n ? `<span class="badge">${n}</span>` : ''}</button>`
-        + (appliesOn(r, t) ? `<button class="chk ${st}" ${fin ? 'disabled' : ''} onclick="toggleMark('${r.id}')">${st === 'x' ? '✗' : '✓'}</button>` : '<span class="chk na"></span>')
+        + `<button class="chk ${st}${appliesOn(r, t) ? '' : ' opt'}" ${fin ? 'disabled' : ''} onclick="toggleMark('${r.id}')">${st === 'x' ? '✗' : '✓'}</button>`
         + '</div>';
     }).join('');
   }).join('') || '<p class="muted">還沒有規則，到 ⚙️ 設定新增。</p>';
@@ -308,15 +309,18 @@ function toggleMark(id, d = today()) {
   commit({ op: 'checkin', date: d, items });
 }
 
-// Finalized rows for a day: ✓ rules earn their reward; all ✓ also earns the full-attendance bonus.
+// Finalized rows for a day: every scheduled rule, plus optional (unscheduled) rules that were ✓.
+// ✓ rules earn their reward; all scheduled rules ✓ also earns the full-attendance bonus.
 function finalItems(d) {
   const late = d !== today();
-  const items = dayRules(d).map(r => {
+  const row = r => {
     const ok = ruleStatus(r.id, d) === 'ok';
     return { ruleId: r.id, ruleText: r.text, ok, late, draft: false, reward: ok ? Number(r.reward) || 0 : 0 };
-  });
+  };
+  const required = dayRules(d).map(row);
+  const items = required.concat(optRules(d).filter(r => ruleStatus(r.id, d) === 'ok').map(row));
   const bonus = Number(S.settings.bonus) || 0;
-  if (bonus && items.length && items.every(x => x.ok)) items.push({ ruleId: BONUS_ID, ruleText: '全勤獎勵', ok: true, late, draft: false, reward: bonus });
+  if (bonus && required.length && required.every(x => x.ok)) items.push({ ruleId: BONUS_ID, ruleText: '全勤獎勵', ok: true, late, draft: false, reward: bonus });
   return items;
 }
 
@@ -331,12 +335,15 @@ function renderCk() {
   const d = ckDate, fin = isFinal(d), label = `${d.slice(5).replace('-', '/')}（${WD[weekday(d)]}）`;
   $('ckTitle').textContent = `${fin ? '已結算' : d === today() ? '最終結算' : '補結算'} ${label}`;
   const rows = fin ? realCk(S.checkins.filter(c => c.date === d)) : dayRules(d).map(r => ({ ruleId: r.id, ruleText: r.text }));
-  $('ckList').innerHTML = rows.map(c => {
+  const line = (c, opt) => {
     const st = ruleStatus(c.ruleId, d), text = (S.rules.find(r => r.id === c.ruleId) || { text: c.ruleText }).text;
     return `<div class="ck"><span class="txt">${esc(text)}${fin && c.reward ? `<span class="meta">獎勵 $${c.reward}</span>` : ''}</span>`
       + `<button class="tg y ${st === 'ok' ? 'on' : ''}" ${fin ? 'disabled' : ''} onclick="ckToggle('${c.ruleId}')">✓</button>`
-      + `<button class="tg n ${st === 'x' ? 'on' : ''}" ${fin ? 'disabled' : ''} onclick="ckMiss('${c.ruleId}')">✗</button></div>`;
-  }).join('') || '<p class="muted">這天沒有適用的規則。</p>';
+      + (opt ? '' : `<button class="tg n ${st === 'x' ? 'on' : ''}" ${fin ? 'disabled' : ''} onclick="ckMiss('${c.ruleId}')">✗</button>`) + '</div>';
+  };
+  const opts = fin ? [] : optRules(d).map(r => ({ ruleId: r.id, ruleText: r.text }));
+  $('ckList').innerHTML = (rows.map(c => line(c, false)).join('') || '<p class="muted">這天沒有排定的規則。</p>')
+    + (opts.length ? `<div class="muted" style="margin:14px 0 2px">這天沒排定（選填，勾了也算獎勵）</div>${opts.map(c => line(c, true)).join('')}` : '');
   const left = fin ? 0 : rows.filter(c => !ruleStatus(c.ruleId, d)).length;
   const bonusRow = S.checkins.find(c => c.date === d && !c.draft && c.ruleId === BONUS_ID);
   $('ckInfo').textContent = fin
@@ -364,7 +371,7 @@ function markRestOk() {
 
 function saveCheckin() {
   const d = ckDate, rs = dayRules(d);
-  if (!rs.length) return toast('這天沒有適用的規則');
+  if (!rs.length && !optRules(d).some(r => ruleStatus(r.id, d) === 'ok')) return toast('這天沒有排定的規則，也沒有勾選任何項目');
   const left = rs.filter(r => !ruleStatus(r.id, d)).length;
   if (left) return toast(`還有 ${left} 條沒標記`);
   const items = finalItems(d), earned = items.reduce((s, x) => s + x.reward, 0);

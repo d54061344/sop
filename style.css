@@ -54,7 +54,7 @@ h2 { font-size: 13px; color: var(--muted); font-weight: 600; margin: 20px 4px 8p
 .chk.ok { background: var(--ok-bg); border-color: var(--ok); color: var(--ok); }
 .chk.x { background: var(--ban-bg); border-color: var(--ban); color: var(--ban); }
 .chk:disabled:not(.ok):not(.x) { opacity: .4; }
-.chk.na { visibility: hidden; }
+.chk.opt:not(.ok):not(.x) { border-style: dashed; } /* not scheduled today: optional */
 .txt { flex: 1; }
 .meta { display: block; color: var(--muted); font-size: 12px; margin-top: 2px; }
 .badge { min-width: 26px; padding: 2px 8px; border-radius: 99px; background: var(--cbg); color: var(--c); font-size: 13px; font-weight: 700; text-align: center; }
