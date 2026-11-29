@@ -49,7 +49,9 @@
   <div class="sheet">
     <div class="sheet-title" id="ckTitle"></div>
     <div id="ckList"></div>
-    <button class="primary" onclick="saveCheckin()">完成結算</button>
+    <div class="muted" id="ckInfo" style="margin-top:8px"></div>
+    <button class="secondary" id="ckAllOk" onclick="markRestOk()">其餘全部做到</button>
+    <button class="primary" id="ckSave" onclick="saveCheckin()">確認結算</button>
     <button class="secondary danger" id="ckCancel" onclick="cancelCheckin()">取消此日結算</button>
     <button class="ghost" onclick="closeSheet('ckSheet')">返回</button>
   </div>
@@ -68,6 +70,8 @@
     <h2>規則</h2>
     <div id="ruleList"></div>
     <button class="secondary" onclick="editRule()">＋ 新增規則</button>
+    <h2>全勤獎勵（最終結算時當天全部 ✓，額外加）</h2>
+    <div class="row2"><input class="field" id="bonusInput" type="number" inputmode="numeric" min="0"><button class="secondary" style="margin-top:0" onclick="saveBonus()">儲存</button></div>
     <h2>觸發原因</h2>
     <div class="card" id="trigList"></div>
     <div class="row2">

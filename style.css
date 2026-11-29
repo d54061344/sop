@@ -48,6 +48,13 @@ h2 { font-size: 13px; color: var(--muted); font-weight: 600; margin: 20px 4px 8p
 }
 .rule:active { transform: scale(.98); }
 .rule.off { opacity: .45; }
+.rule.row { padding: 0 8px 0 0; }
+.rbody { flex: 1; display: flex; align-items: center; gap: 10px; min-height: 52px; padding: 10px 0 10px 14px; border: 0; background: none; font-size: 16px; text-align: left; }
+.chk { flex: none; width: 42px; height: 42px; border: 1.5px solid var(--line); border-radius: 10px; background: var(--bg); color: var(--muted); font-size: 18px; }
+.chk.ok { background: var(--ok-bg); border-color: var(--ok); color: var(--ok); }
+.chk.x { background: var(--ban-bg); border-color: var(--ban); color: var(--ban); }
+.chk:disabled:not(.ok):not(.x) { opacity: .4; }
+.chk.na { visibility: hidden; }
 .txt { flex: 1; }
 .meta { display: block; color: var(--muted); font-size: 12px; margin-top: 2px; }
 .badge { min-width: 26px; padding: 2px 8px; border-radius: 99px; background: var(--cbg); color: var(--c); font-size: 13px; font-weight: 700; text-align: center; }
@@ -68,6 +75,8 @@ h2 { font-size: 13px; color: var(--muted); font-weight: 600; margin: 20px 4px 8p
 .cal .d.ck::after, .cal .d.late::after { content: ''; position: absolute; bottom: 3px; width: 5px; height: 5px; border-radius: 50%; }
 .cal .d.ck::after { background: currentColor; }
 .cal .d.late::after { border: 1px solid currentColor; }
+.cal .d.pending { outline: 1.5px dashed var(--muted); outline-offset: -2px; }
+.cal .d.today { outline: 2px solid var(--text); outline-offset: 0; }
 .legend { display: flex; flex-wrap: wrap; gap: 4px 12px; margin-top: 8px; font-size: 12px; color: var(--muted); }
 .sw { display: inline-block; width: 10px; height: 10px; border-radius: 3px; vertical-align: -1px; margin-right: 3px; }
 
@@ -105,6 +114,7 @@ h2 { font-size: 13px; color: var(--muted); font-weight: 600; margin: 20px 4px 8p
 .tg { width: 48px; height: 44px; border: 1px solid var(--line); border-radius: 10px; background: var(--card); color: var(--muted); font-size: 18px; }
 .tg.y.on { background: var(--ok-bg); color: var(--ok); border-color: var(--ok); }
 .tg.n.on { background: var(--ban-bg); color: var(--ban); border-color: var(--ban); }
+.tg:disabled { opacity: .55; }
 
 /* rule form */
 .lbl { display: block; margin: 14px 0 6px; font-size: 13px; color: var(--muted); }
@@ -131,6 +141,7 @@ h2 { font-size: 13px; color: var(--muted); font-weight: 600; margin: 20px 4px 8p
 .delta { font-size: 12px; color: var(--muted); font-weight: 400; margin-left: 4px; }
 .chart { display: block; width: 100%; height: auto; }
 .chart .grid { stroke: var(--line); stroke-width: 1; }
+.chart .grid.zero { stroke: var(--muted); }
 .chart .ax { fill: var(--muted); font-size: 10px; }
 .chart .selcol { fill: var(--line); opacity: .6; }
 .cap { display: flex; justify-content: space-between; gap: 8px; margin-bottom: 4px; font-size: 13px; }

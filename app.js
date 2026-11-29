@@ -6,6 +6,7 @@ const DAY_START_HOUR = 5; // keep in sync with apps-script/Code.gs
 const WD = '日一二三四五六';  // index = Date.getDay()
 const WEEK = '一二三四五六日'; // display order
 const LEVELS = [['禁止', '🔴 絕對禁止', 'ban'], ['遵守', '🟡 應遵守', 'warn'], ['一般', '🔵 一般', 'life']]; // fixed tiers
+const BONUS_ID = '__bonus__'; // Checkin pseudo-row holding a finalized day's full-attendance bonus
 
 // ===== Storage =====
 // Keys are namespaced by path so several instances on one github.io origin (e.g. /sop/ and /SOP1/) don't collide.
@@ -22,7 +23,7 @@ const store = {
   get(k, d) { try { const v = localStorage.getItem(NS + k); return v ? JSON.parse(v) : d; } catch { return d; } },
   set(k, v) { try { localStorage.setItem(NS + k, JSON.stringify(v)); } catch {} },
 };
-const EMPTY = { rules: [], categories: [], triggers: [], logs: [], checkins: [], checkinDates: [], firstDate: '' };
+const EMPTY = { rules: [], categories: [], triggers: [], logs: [], checkins: [], settings: {}, firstDate: '' };
 let cfg = store.get('cfg', null);       // { url, key }
 let server = store.get('server', EMPTY);
 let outbox = store.get('outbox', []);
@@ -52,6 +53,22 @@ const catNames = () => {
   return names;
 };
 const daysLabel = d => (d ? '週' + d : '每天');
+const signed = v => (v >= 0 ? `+$${v}` : `−$${-v}`);
+
+// ----- Day status: ✓ marks are drafts during the day; 最終結算 finalizes the day and books rewards -----
+const isFinal = d => S.checkins.some(c => c.date === d && !c.draft);
+const finalDates = () => new Set(S.checkins.filter(c => !c.draft).map(c => c.date));
+const loggedOn = (id, d) => S.logs.some(l => l.ruleId === id && l.date === d);
+const dayRules = d => S.rules.filter(r => r.active && appliesOn(r, d));
+const realCk = cs => cs.filter(c => !c.draft && c.ruleId !== BONUS_ID); // finalized per-rule rows
+const sumFine = logs => logs.reduce((s, l) => s + (Number(l.penalty) || 0), 0);
+const sumReward = cs => cs.filter(c => !c.draft && c.ok).reduce((s, c) => s + (Number(c.reward) || 0), 0);
+// 'x' = violated (a logged violation locks the rule), 'ok' = marked done, '' = not marked yet
+function ruleStatus(id, d) {
+  if (loggedOn(id, d)) return 'x';
+  const c = S.checkins.find(c => c.date === d && c.ruleId === id);
+  return c ? (c.ok ? 'ok' : 'x') : '';
+}
 const openSheet = id => $(id).classList.add('open');
 const closeSheet = id => $(id).classList.remove('open');
 
@@ -59,9 +76,10 @@ const closeSheet = id => $(id).classList.remove('open');
 function applyOp(s, op) {
   if (op.op === 'log') { if (!s.logs.some(l => l.id === op.log.id)) s.logs.push(op.log); }
   else if (op.op === 'undo') s.logs = s.logs.filter(l => l.id !== op.id);
-  else if (op.op === 'checkin') { // empty items = cancel that day's check-in
+  else if (op.op === 'checkin') { // replaces all rows (drafts or finalized) of that date
     s.checkins = s.checkins.filter(c => c.date !== op.date).concat(op.items.map(x => ({ ...x, date: op.date })));
-    s.checkinDates = s.checkinDates.filter(d => d !== op.date).concat(op.items.length ? [op.date] : []);
+  } else if (op.op === 'settings') {
+    s.settings = { ...s.settings, ...op.values };
   } else if (op.op === 'rule') {
     const i = s.rules.findIndex(r => r.id === op.rule.id);
     if (i < 0) s.rules.push(op.rule); else s.rules[i] = op.rule;
@@ -109,7 +127,7 @@ async function sync() {
 
 // ===== Derived numbers =====
 function checkinStreak(t) {
-  const done = new Set(S.checkinDates);
+  const done = finalDates();
   let d = done.has(t) ? t : addDays(t, -1), n = 0;
   while (done.has(d)) { n++; d = addDays(d, -1); }
   return n;
@@ -160,33 +178,39 @@ function render() {
 
   const streak = checkinStreak(t);
   const zeroBan = lastBan ? diffDays(t, lastBan) : diffDays(t, S.firstDate || t);
-  const ck7 = S.checkins.filter(c => c.date > addDays(t, -7));
+  const ck7 = realCk(S.checkins.filter(c => c.date > addDays(t, -7)));
   const rate = ck7.length ? Math.round(100 * ck7.filter(c => c.ok).length / ck7.length) + '%' : '—';
-  const fine = S.logs.filter(l => l.date.startsWith(t.slice(0, 7))).reduce((s, l) => s + (Number(l.penalty) || 0), 0);
+  const month = t.slice(0, 7);
+  const net = sumReward(S.checkins.filter(c => c.date.startsWith(month))) - sumFine(S.logs.filter(l => l.date.startsWith(month)));
   $('stats').innerHTML = [
     ['連續結算', `${streak} 天`], ['禁止零違規', `${zeroBan} 天`], ['7 日遵守率', rate],
-    ['今日違規', todayLogs.length], ['本週違規', week.length], ['本月罰金', `$${fine}`],
+    ['今日違規', todayLogs.length], ['本週違規', week.length], ['本月淨額', signed(net)],
   ].map(([k, v]) => `<div class="stat"><span class="muted">${k}</span><b>${v}</b></div>`).join('');
 
+  // Each row: tap the rule = log a violation; tap ✓ = mark done today (draft until 最終結算).
+  const fin = isFinal(t);
   $('rules').innerHTML = ruleGroups(active).map(([name, rs]) => {
     return `<h2>${esc(name)}</h2>` + rs.map(r => {
-      const n = week.filter(l => l.ruleId === r.id).length;
-      return `<button class="rule ${lvlCls(r.level)}" onclick="openLog('${r.id}', '即時')">`
-        + `<span class="txt">${esc(r.text)}</span>${n ? `<span class="badge">${n}</span>` : ''}</button>`;
+      const n = week.filter(l => l.ruleId === r.id).length, st = ruleStatus(r.id, t);
+      return `<div class="rule row ${lvlCls(r.level)}"><button class="rbody" onclick="openLog('${r.id}', '即時')">`
+        + `<span class="txt">${esc(r.text)}</span>${n ? `<span class="badge">${n}</span>` : ''}</button>`
+        + (appliesOn(r, t) ? `<button class="chk ${st}" ${fin ? 'disabled' : ''} onclick="toggleMark('${r.id}')">${st === 'x' ? '✗' : '✓'}</button>` : '<span class="chk na"></span>')
+        + '</div>';
     }).join('');
   }).join('') || '<p class="muted">還沒有規則，到 ⚙️ 設定新增。</p>';
 
   renderCalendar(t, weekStart);
   renderRecent();
-  $('fab').textContent = S.checkinDates.includes(t) ? '✓ 今日已結算（點此修改）' : '每日結算';
+  const left = dayRules(t).filter(r => !ruleStatus(r.id, t)).length;
+  $('fab').textContent = fin ? '✓ 今日已最終結算（查看／取消）' : `最終結算${left ? `（${left} 條未標記）` : ''}`;
   renderSyncStatus();
 }
 
 // Day colour: red = absolute-ban violation, yellow (darker = more) = other violations,
-// green = checked in with none, grey = nothing recorded. Dot: ● same-day check-in, ○ backfilled.
+// green = finalized with none, grey = nothing recorded. Dashed = not finalized. Dot: ● same-day, ○ backfilled.
 function renderCalendar(t, weekStart) {
   const start = addDays(weekStart, -28);
-  const done = new Set(S.checkinDates);
+  const done = finalDates(), first = S.firstDate || t;
   let html = [...WEEK].map(w => `<div class="wd">${w}</div>`).join('');
   for (let i = 0; i < 35; i++) {
     const d = addDays(start, i);
@@ -195,14 +219,14 @@ function renderCalendar(t, weekStart) {
     const cls = logs.some(l => l.level === '禁止') ? 'banday'
       : logs.length ? 'v' + Math.min(logs.length, 3)
       : done.has(d) ? 'clean' : '';
-    const dot = !done.has(d) ? '' : S.checkins.some(c => c.date === d && c.late) ? 'late' : 'ck';
+    const dot = !done.has(d) ? (d >= first ? 'pending' : '') : S.checkins.some(c => c.date === d && !c.draft && c.late) ? 'late' : 'ck';
     html += `<button class="d ${cls} ${dot}${d === t ? ' today' : ''}" onclick="openCheckin('${d}')">${Number(d.slice(8))}</button>`;
   }
   $('calendar').innerHTML = `<div class="cal">${html}</div><div class="legend">`
     + '<span><i class="sw" style="background:var(--ok-bg);border:1px solid var(--ok)"></i>無違規</span>'
     + '<span><i class="sw" style="background:var(--warn)"></i>有違規（越深越多）</span>'
     + '<span><i class="sw" style="background:var(--ban)"></i>絕對禁止</span>'
-    + '<span>● 當天結算　○ 補結算</span></div>';
+    + '<span>● 當天結算　○ 補結算　虛線框＝未結算</span></div>';
 }
 
 function renderRecent() {
@@ -247,6 +271,11 @@ function pick(j) {
   };
   closeSheet('logSheet');
   commit({ op: 'log', log });
+  if (isFinal(date)) { // violation on a finalized day: that rule loses its ✓ reward, and the full-attendance bonus goes
+    const items = S.checkins.filter(c => c.date === date && c.ruleId !== BONUS_ID)
+      .map(({ date, ...c }) => (c.ruleId === rule.id ? { ...c, ok: false, reward: 0 } : c));
+    commit({ op: 'checkin', date, items });
+  }
   if (onDone) onDone();
   toast(`已記錄：${log.trigger}${log.penalty ? `（罰 $${log.penalty}）` : ''}`, '撤銷', () => commit({ op: 'undo', id: log.id }));
 }
@@ -268,55 +297,89 @@ function toast(msg, btn, fn) {
   toastTimer = setTimeout(() => $('toast').classList.remove('show'), 5000);
 }
 
-// ===== Daily check-in (today, or backfill a past day from the calendar) =====
-let ckState = {}, ckDate = '';
+// ===== Daily marks + 最終結算 (today, or backfill a past day from the calendar) =====
+// Draft ✓ marks are stored as non-final Checkin rows so they sync across devices.
+function toggleMark(id, d = today()) {
+  if (isFinal(d)) return toast('這天已最終結算，要修改請先取消結算');
+  if (loggedOn(id, d)) return toast('這條已記違規；誤按的話請到「最近紀錄」刪除');
+  const r = S.rules.find(x => x.id === id);
+  const items = S.checkins.filter(c => c.date === d && c.draft && c.ok && c.ruleId !== id).map(({ date, ...c }) => c);
+  if (ruleStatus(id, d) !== 'ok') items.push({ ruleId: id, ruleText: r.text, ok: true, late: false, draft: true, reward: 0 });
+  commit({ op: 'checkin', date: d, items });
+}
+
+// Finalized rows for a day: ✓ rules earn their reward; all ✓ also earns the full-attendance bonus.
+function finalItems(d) {
+  const late = d !== today();
+  const items = dayRules(d).map(r => {
+    const ok = ruleStatus(r.id, d) === 'ok';
+    return { ruleId: r.id, ruleText: r.text, ok, late, draft: false, reward: ok ? Number(r.reward) || 0 : 0 };
+  });
+  const bonus = Number(S.settings.bonus) || 0;
+  if (bonus && items.length && items.every(x => x.ok)) items.push({ ruleId: BONUS_ID, ruleText: '全勤獎勵', ok: true, late, draft: false, reward: bonus });
+  return items;
+}
+
+let ckDate = '';
 function openCheckin(date) {
   ckDate = date || today();
-  const prev = S.checkins.filter(c => c.date === ckDate);
-  ckState = {};
-  S.rules.filter(r => r.active && appliesOn(r, ckDate)).forEach(r => {
-    const p = prev.find(c => c.ruleId === r.id);
-    ckState[r.id] = p ? p.ok : !S.logs.some(l => l.ruleId === r.id && l.date === ckDate);
-  });
-  const label = `${ckDate.slice(5).replace('-', '/')}（${WD[weekday(ckDate)]}）`;
-  $('ckTitle').textContent = ckDate === today() ? `每日結算 ${label}` : `補結算 ${label}`;
-  $('ckCancel').style.display = S.checkinDates.includes(ckDate) ? '' : 'none';
   renderCk();
   openSheet('ckSheet');
 }
 
 function renderCk() {
-  $('ckList').innerHTML = S.rules.filter(r => r.id in ckState).map(r => {
-    const ok = ckState[r.id];
-    return `<div class="ck"><span class="txt">${esc(r.text)}</span>`
-      + `<button class="tg y ${ok ? 'on' : ''}" onclick="setCk('${r.id}', true)">✓</button>`
-      + `<button class="tg n ${ok ? '' : 'on'}" onclick="setCk('${r.id}', false)">✗</button></div>`;
-  }).join('') || '<p class="muted">今天沒有適用的規則。</p>';
+  const d = ckDate, fin = isFinal(d), label = `${d.slice(5).replace('-', '/')}（${WD[weekday(d)]}）`;
+  $('ckTitle').textContent = `${fin ? '已結算' : d === today() ? '最終結算' : '補結算'} ${label}`;
+  const rows = fin ? realCk(S.checkins.filter(c => c.date === d)) : dayRules(d).map(r => ({ ruleId: r.id, ruleText: r.text }));
+  $('ckList').innerHTML = rows.map(c => {
+    const st = ruleStatus(c.ruleId, d), text = (S.rules.find(r => r.id === c.ruleId) || { text: c.ruleText }).text;
+    return `<div class="ck"><span class="txt">${esc(text)}${fin && c.reward ? `<span class="meta">獎勵 $${c.reward}</span>` : ''}</span>`
+      + `<button class="tg y ${st === 'ok' ? 'on' : ''}" ${fin ? 'disabled' : ''} onclick="ckToggle('${c.ruleId}')">✓</button>`
+      + `<button class="tg n ${st === 'x' ? 'on' : ''}" ${fin ? 'disabled' : ''} onclick="ckMiss('${c.ruleId}')">✗</button></div>`;
+  }).join('') || '<p class="muted">這天沒有適用的規則。</p>';
+  const left = fin ? 0 : rows.filter(c => !ruleStatus(c.ruleId, d)).length;
+  const bonusRow = S.checkins.find(c => c.date === d && !c.draft && c.ruleId === BONUS_ID);
+  $('ckInfo').textContent = fin
+    ? `本日獎勵 $${sumReward(S.checkins.filter(c => c.date === d))}${bonusRow ? `（含全勤 $${bonusRow.reward}）` : ''}・要修改請先取消結算`
+    : left ? `還有 ${left} 條未標記` : rows.length ? '全部已標記，可以確認結算' : '';
+  $('ckAllOk').style.display = !fin && left ? '' : 'none';
+  $('ckSave').style.display = fin ? 'none' : '';
+  $('ckCancel').style.display = fin ? '' : 'none';
 }
 
-function setCk(id, ok) {
-  // A miss not logged during the day → ask for its trigger too (logged as 結算補記).
-  if (!ok && !S.logs.some(l => l.ruleId === id && l.date === ckDate)) {
-    return openLog(id, ckDate === today() ? '結算' : '補結算', () => { ckState[id] = false; renderCk(); }, ckDate);
-  }
-  ckState[id] = ok;
+function ckToggle(id) { toggleMark(id, ckDate); renderCk(); }
+
+function ckMiss(id) {
+  if (ruleStatus(id, ckDate) === 'x') return toast('已記違規；誤按的話請到「最近紀錄」刪除');
+  openLog(id, ckDate === today() ? '結算' : '補結算', renderCk, ckDate); // a miss needs its trigger too
+}
+
+function markRestOk() {
+  const d = ckDate;
+  const items = dayRules(d).filter(r => ruleStatus(r.id, d) !== 'x')
+    .map(r => ({ ruleId: r.id, ruleText: r.text, ok: true, late: false, draft: true, reward: 0 }));
+  commit({ op: 'checkin', date: d, items });
   renderCk();
 }
 
 function saveCheckin() {
-  const late = ckDate !== today();
-  const items = S.rules.filter(r => r.id in ckState).map(r => ({ ruleId: r.id, ruleText: r.text, ok: ckState[r.id], late }));
-  if (!items.length) return toast('這天沒有適用的規則');
+  const d = ckDate, rs = dayRules(d);
+  if (!rs.length) return toast('這天沒有適用的規則');
+  const left = rs.filter(r => !ruleStatus(r.id, d)).length;
+  if (left) return toast(`還有 ${left} 條沒標記`);
+  const items = finalItems(d), earned = items.reduce((s, x) => s + x.reward, 0);
   closeSheet('ckSheet');
-  commit({ op: 'checkin', date: ckDate, items });
-  toast(late ? '補結算完成' : '結算完成');
+  commit({ op: 'checkin', date: d, items });
+  toast(`${d === today() ? '最終結算' : '補結算'}完成${earned ? `，獎勵 $${earned}` : ''}`);
 }
 
-// Removes only the ✓/✗ rows; violations logged during check-in are kept (delete them from 最近紀錄 if needed).
+// Back to drafts: ✓ marks are kept, rewards and bonus are withdrawn; logged violations stay.
 function cancelCheckin() {
-  if (!confirm(`取消 ${ckDate} 的結算？\n（當時記下的違規會保留）`)) return;
+  if (!confirm(`取消 ${ckDate} 的最終結算？\n（✓ 會保留為暫存，獎勵撤回；違規紀錄不受影響）`)) return;
+  const items = realCk(S.checkins.filter(c => c.date === ckDate)).filter(c => c.ok)
+    .map(({ date, ...c }) => ({ ...c, draft: true, reward: 0 }));
   closeSheet('ckSheet');
-  commit({ op: 'checkin', date: ckDate, items: [] });
+  commit({ op: 'checkin', date: ckDate, items });
   toast('已取消結算');
 }
 
@@ -332,9 +395,8 @@ function openStats() {
 function setStats(y, m) { stY = y; stM = m; renderStats(); }
 function selMonth(m) { setStats(stY, stM === m ? 0 : m); }
 
-const money = v => '$' + (v >= 1000 ? +(v / 1000).toFixed(1) + 'k' : v); // compact axis labels
-const sumFine = logs => logs.reduce((s, l) => s + (Number(l.penalty) || 0), 0);
-const rate = cs => (cs.length ? Math.round(100 * cs.filter(c => c.ok).length / cs.length) : null);
+const money = v => (v < 0 ? '−' : '') + '$' + (Math.abs(v) >= 1000 ? +(Math.abs(v) / 1000).toFixed(1) + 'k' : Math.abs(v)); // compact axis labels
+const rate = cs => { const f = realCk(cs); return f.length ? Math.round(100 * f.filter(c => c.ok).length / f.length) : null; };
 const delta = (a, b) => (b == null || a === b ? '' : `<span class="delta">${a > b ? '↑' : '↓'}${Math.abs(a - b)}</span>`);
 
 function niceMax(v) {
@@ -342,24 +404,27 @@ function niceMax(v) {
   return [1, 2, 5, 10].map(m => m * p).find(n => n >= v);
 }
 
-// Column chart (bars or lines) over fixed categories. One y-axis only.
+// Column chart (bars or lines) over fixed categories. One y-axis only; supports negative values (zero line).
 function chart(labels, series, { type = 'bar', fmt = v => v, max, sel = 0, click } = {}) {
-  const W = 340, H = 150, L = 34, R = 6, T = 10, B = 20, pw = W - L - R, ph = H - T - B, cw = pw / labels.length;
+  const W = 340, H = 150, L = 38, R = 6, T = 10, B = 20, pw = W - L - R, ph = H - T - B, cw = pw / labels.length;
   const vals = series.flatMap(s => s.values).filter(v => v != null);
-  const top = max || niceMax(Math.max(1, ...vals));
-  const y = v => T + ph - ph * v / top;
+  const vmin = Math.min(0, ...vals), vmax = Math.max(0, ...vals);
+  const lo = vmin < 0 ? -niceMax(-vmin) : 0;
+  const hi = max || (vmax > 0 ? niceMax(vmax) : lo < 0 ? 0 : 1);
+  const y = v => T + ph * (hi - v) / (hi - lo), base = y(0);
   let g = sel ? `<rect class="selcol" x="${L + cw * (sel - 1)}" y="${T}" width="${cw}" height="${ph}" rx="4"/>` : '';
-  [0, 0.5, 1].forEach(f => {
-    const yy = y(top * f);
-    g += `<line class="grid" x1="${L}" x2="${W - R}" y1="${yy}" y2="${yy}"/><text class="ax" x="${L - 4}" y="${yy + 3}" text-anchor="end">${fmt(+(top * f).toFixed(1))}</text>`;
+  (lo < 0 ? [lo, 0, hi] : [0, hi / 2, hi]).forEach(v => {
+    const yy = y(v);
+    g += `<line class="grid${v === 0 && lo < 0 ? ' zero' : ''}" x1="${L}" x2="${W - R}" y1="${yy}" y2="${yy}"/><text class="ax" x="${L - 4}" y="${yy + 3}" text-anchor="end">${fmt(+v.toFixed(1))}</text>`;
   });
   series.forEach((s, si) => {
     if (type === 'bar') {
       const bw = Math.min(18, (cw - 6) / series.length);
       s.values.forEach((v, i) => {
         if (!v) return;
-        const x = L + cw * i + (cw - bw * series.length) / 2 + bw * si, yy = y(v), r = Math.min(4, bw / 2, T + ph - yy);
-        g += `<path fill="${s.color}" d="M${x},${T + ph}V${yy + r}Q${x},${yy} ${x + r},${yy}H${x + bw - r}Q${x + bw},${yy} ${x + bw},${yy + r}V${T + ph}Z"/>`;
+        const x = L + cw * i + (cw - bw * series.length) / 2 + bw * si, yy = y(v), r = Math.min(4, bw / 2, Math.abs(base - yy));
+        const k = v > 0 ? 1 : -1; // rounded corners on the value end, flat on the zero line
+        g += `<path fill="${s.colorOf ? s.colorOf(v) : s.color}" d="M${x},${base}V${yy + k * r}Q${x},${yy} ${x + r},${yy}H${x + bw - r}Q${x + bw},${yy} ${x + bw},${yy + k * r}V${base}Z"/>`;
       });
     } else {
       const pts = s.values.map((v, i) => (v == null ? null : [L + cw * (i + 0.5), y(v)]));
@@ -385,16 +450,30 @@ function renderStats() {
   // Period = selected month, or whole year; previous period for ↑↓ comparison.
   const prefix = stM ? ym(stY, stM) : String(stY);
   const prevPrefix = stM ? (stM === 1 ? ym(stY - 1, 12) : ym(stY, stM - 1)) : String(stY - 1);
+  const ckIn = p => S.checkins.filter(c => String(c.date).startsWith(p));
   const pLogs = logsIn(prefix), prevLogs = logsIn(prevPrefix);
-  const cumFine = sumFine(S.logs.filter(l => String(l.date).slice(0, prefix.length) <= prefix));
-  const pRate = rate(S.checkins.filter(c => String(c.date).startsWith(prefix)));
-  const prevRate = rate(S.checkins.filter(c => String(c.date).startsWith(prevPrefix)));
+  const pRate = rate(ckIn(prefix)), prevRate = rate(ckIn(prevPrefix));
+
+  // Money: each month nets rewards − fines on its own (no carry-over). Negative = fines to pay, positive = surplus.
+  const netOf = k => sumReward(ckIn(k)) - sumFine(logsIn(k));
+  const firstYM = (S.firstDate || today()).slice(0, 7);
+  const cumTo = (k, f) => { // Σ f(net) over every month from the first record up to k
+    let tot = 0;
+    for (let m = firstYM; m <= k; m = addDays(m + '-01', 32).slice(0, 7)) tot += f(netOf(m));
+    return tot;
+  };
+  const pay = n => Math.max(0, -n), surplus = n => Math.max(0, n);
+  const pMonths = (stM ? [prefix] : months).filter(past);
+  const pNets = pMonths.map(netOf);
 
   // Monthly series (future months = null)
   const fineM = months.map(k => (past(k) ? sumFine(logsIn(k)) : null));
-  const cumM = months.map(k => (past(k) ? sumFine(S.logs.filter(l => String(l.date).slice(0, 7) <= k)) : null));
+  const rewardM = months.map(k => (past(k) ? sumReward(ckIn(k)) : null));
+  const netM = months.map(k => (past(k) ? netOf(k) : null));
+  const cumPayM = months.map(k => (past(k) ? cumTo(k, pay) : null));
+  const cumSurM = months.map(k => (past(k) ? cumTo(k, surplus) : null));
   const cntM = test => months.map(k => (past(k) ? logsIn(k).filter(l => test(ruleCat(l.ruleId))).length : null));
-  const rateM = months.map(k => (past(k) ? rate(S.checkins.filter(c => String(c.date).startsWith(k))) : null));
+  const rateM = months.map(k => (past(k) ? rate(ckIn(k)) : null));
   const mLabels = months.map((_, i) => i + 1);
   const opt = { sel: stM, click: 'selMonth' };
   const capVal = (vals, fmt = v => v) => (stM ? `<b>${stM} 月：${vals[stM - 1] == null ? '—' : fmt(vals[stM - 1])}</b>` : '');
@@ -426,14 +505,21 @@ function renderStats() {
     + months.map((k, i) => `<button class="${stM === i + 1 ? 'on' : ''}" ${past(k) ? '' : 'disabled'} onclick="setStats(${stY}, ${i + 1})">${i + 1} 月</button>`).join('') + '</div>'
     + `<div class="kpis">`
     + `<div class="stat"><span class="muted">違規次數</span><b>${pLogs.length}${delta(pLogs.length, prevLogs.length)}</b></div>`
-    + `<div class="stat"><span class="muted">罰金</span><b>$${sumFine(pLogs)}</b></div>`
-    + `<div class="stat"><span class="muted">累積罰金（至${stM ? '該月' : '該年'}底）</span><b>$${cumFine}</b></div>`
     + `<div class="stat"><span class="muted">遵守率</span><b>${pRate == null ? '—' : pRate + '%'}${pRate != null && prevRate != null ? delta(pRate, prevRate).replace(/(\d+)</, '$1%<') : ''}</b></div>`
-    + `</div><div class="muted" style="margin:6px 4px 0">↑↓ 為與${prevName}相比・點圖表上的月份可切換該月</div>`
-    + `<h2>每月罰金</h2><div class="card"><div class="cap"><span></span>${capVal(fineM, v => '$' + v)}</div>`
-    + chart(mLabels, [{ color: 'var(--warn)', values: fineM }], { ...opt, fmt: money }) + '</div>'
-    + `<h2>累積罰金</h2><div class="card"><div class="cap"><span></span>${capVal(cumM, v => '$' + v)}</div>`
-    + chart(mLabels, [{ color: 'var(--text)', values: cumM }], { ...opt, type: 'line', fmt: money }) + '</div>'
+    + `<div class="stat"><span class="muted">罰金</span><b>$${sumFine(pLogs)}</b></div>`
+    + `<div class="stat"><span class="muted">獎勵</span><b>$${sumReward(ckIn(prefix))}</b></div>`
+    + `<div class="stat"><span class="muted">應付罰金${stM ? '' : '（各月合計）'}</span><b>$${pNets.reduce((a, n) => a + pay(n), 0)}</b></div>`
+    + `<div class="stat"><span class="muted">盈餘${stM ? '' : '（各月合計）'}</span><b>$${pNets.reduce((a, n) => a + surplus(n), 0)}</b></div>`
+    + `</div><div class="muted" style="margin:6px 4px 0">↑↓ 為與${prevName}相比・每月各自結算（獎勵−罰金），不跨月互抵・點圖表上的月份可切換該月</div>`
+    + `<h2>每月罰金與獎勵</h2><div class="card"><div class="cap"><span></span>${stM ? `<b>${stM} 月：罰金 $${fineM[stM - 1] ?? '—'}・獎勵 $${rewardM[stM - 1] ?? '—'}</b>` : ''}</div>`
+    + chart(mLabels, [{ color: 'var(--ban)', values: fineM }, { color: 'var(--ok)', values: rewardM }], { ...opt, fmt: money })
+    + '<div class="lgd"><span><i class="sw" style="background:var(--ban)"></i>罰金</span><span><i class="sw" style="background:var(--ok)"></i>獎勵</span></div></div>'
+    + `<h2>每月淨額（月表現）</h2><div class="card"><div class="cap"><span></span>${capVal(netM, signed)}</div>`
+    + chart(mLabels, [{ values: netM, colorOf: v => (v > 0 ? 'var(--ok)' : 'var(--ban)') }], { ...opt, fmt: money })
+    + '<div class="lgd"><span><i class="sw" style="background:var(--ok)"></i>盈餘</span><span><i class="sw" style="background:var(--ban)"></i>應付罰金</span></div></div>'
+    + `<h2>累積盈餘與累積應付</h2><div class="card"><div class="cap"><span></span>${stM ? `<b>至 ${stM} 月：盈餘 $${cumSurM[stM - 1] ?? '—'}・應付 $${cumPayM[stM - 1] ?? '—'}</b>` : ''}</div>`
+    + chart(mLabels, [{ color: 'var(--ok)', values: cumSurM }, { color: 'var(--ban)', values: cumPayM }], { ...opt, type: 'line', fmt: money })
+    + '<div class="lgd"><span><i class="sw" style="background:var(--ok)"></i>累積盈餘</span><span><i class="sw" style="background:var(--ban)"></i>累積應付罰金</span></div></div>'
     + `<h2>每月違規次數</h2><div class="card"><div class="cap"><span></span>${stM ? `<b>${stM} 月：${lineSeries.map(s => `${esc(s.name)} ${s.values[stM - 1] ?? '—'}`).join('・')}</b>` : ''}</div>`
     + chart(mLabels, lineSeries, { ...opt, type: 'line' })
     + `<div class="lgd">${lineSeries.map(s => `<span><i class="sw" style="background:${s.color}"></i>${esc(s.name)}</span>`).join('')}</div></div>`
@@ -455,6 +541,7 @@ function openSettings() {
   renderRuleList();
   trigDraft = S.triggers.slice();
   renderTrigList();
+  $('bonusInput').value = Number(S.settings.bonus) || 0;
   renderSyncStatus();
   openSheet('settings');
 }
@@ -463,7 +550,7 @@ function renderRuleList() {
   $('ruleList').innerHTML = ruleGroups(S.rules).map(([name, rs]) => {
     return `<div class="muted" style="margin:10px 4px 6px">${esc(name)}</div>` + rs.map(r =>
       `<button class="rule ${lvlCls(r.level)}${r.active ? '' : ' off'}" onclick="editRule('${r.id}')"><span class="txt">${esc(r.text)}`
-      + `<span class="meta">${LEVELS[lvlIdx(r.level)][1].slice(3)}・${daysLabel(r.days)}${r.penalty ? `・罰 $${r.penalty}` : ''}${r.active ? '' : '・已停用'}</span></span>›</button>`
+      + `<span class="meta">${LEVELS[lvlIdx(r.level)][1].slice(3)}・${daysLabel(r.days)}${r.penalty ? `・罰 $${r.penalty}` : ''}${r.reward ? `・獎 $${r.reward}` : ''}${r.active ? '' : '・已停用'}</span></span>›</button>`
     ).join('');
   }).join('') || '<span class="muted">還沒有規則</span>';
 }
@@ -504,6 +591,11 @@ function renderTrigList() {
   ).join('') || '<span class="muted">沒有觸發原因</span>';
 }
 
+function saveBonus() {
+  commit({ op: 'settings', values: { bonus: Math.max(0, Number($('bonusInput').value) || 0) } });
+  toast('全勤獎勵已儲存');
+}
+
 function addTrigger() { trigDraft.push(''); renderTrigList(); }
 
 function saveTriggers() {
@@ -517,7 +609,7 @@ function saveTriggers() {
 let editing = null;
 function editRule(id) {
   const r = id ? S.rules.find(x => x.id === id)
-    : { id: 'R' + uid(), category: catNames()[0] || '', level: '遵守', text: '', detail: '', days: '', penalty: 0, active: true };
+    : { id: 'R' + uid(), category: catNames()[0] || '', level: '遵守', text: '', detail: '', days: '', penalty: 0, reward: 0, active: true };
   editing = { ...r };
   $('ruleSheetTitle').textContent = id ? '編輯規則' : '新增規則';
   renderRuleForm();
@@ -529,6 +621,7 @@ function readRuleForm() {
   editing.text = $('rfText').value;
   editing.detail = $('rfDetail').value;
   editing.penalty = Math.max(0, Number($('rfPenalty').value) || 0);
+  editing.reward = Math.max(0, Number($('rfReward').value) || 0);
 }
 
 function setRf(field, value) {
@@ -554,9 +647,10 @@ function renderRuleForm() {
       ? `<div class="seg">${catNames().map((c, i) => `<button class="${r.category === c ? 'on' : ''}" onclick="setCat(${i})">${esc(c)}</button>`).join('')}</div>`
       : '<span class="muted">還沒有類別，請先到設定的「類別」新增</span>')
     + `<span class="lbl">等級</span>${seg('level', LEVELS.map(l => [l[0], l[1]]), r.level)}`
-    + `<span class="lbl">結算時列出的日子（都不選＝每天）</span><div class="seg">${[...WEEK].map(w =>
+    + `<span class="lbl">適用的日子（可勾 ✓、結算時列出；都不選＝每天）</span><div class="seg">${[...WEEK].map(w =>
       `<button class="${r.days.includes(w) ? 'on' : ''}" onclick="setRf('day', '${w}')">${w}</button>`).join('')}</div>`
     + `<span class="lbl">每次違規罰金（NT$，0＝不罰）</span><input class="field" id="rfPenalty" type="number" inputmode="numeric" min="0" value="${r.penalty || 0}">`
+    + `<span class="lbl">做到獎勵（NT$，最終結算時 ✓ 才入帳，0＝無）</span><input class="field" id="rfReward" type="number" inputmode="numeric" min="0" value="${r.reward || 0}">`
     + `<span class="lbl">狀態</span>${seg('active', [['true', '啟用'], ['false', '停用']], String(r.active))}`;
 }
 
