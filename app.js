@@ -52,8 +52,11 @@ const catNames = () => {
   S.rules.forEach(r => { if (r.category && !names.includes(r.category)) names.push(r.category); });
   return names;
 };
-const EVENT = '特'; // days value for event-type rules: never scheduled, ✓ optional, violations logged when they happen
-const daysLabel = d => (d === EVENT ? '事件型' : d ? '週' + d : '每天');
+// days value for event-type rules: never scheduled, ✓ optional, violations logged when they happen.
+// Contains no weekday character, so appliesOn() is false every day. '特' = earlier spelling, treated the same.
+const EVENT = '事件型';
+const isEvent = d => d === EVENT || d === '特';
+const daysLabel = d => (isEvent(d) ? EVENT : d ? '週' + d : '每天');
 const signed = v => (v >= 0 ? `+$${v}` : `−$${-v}`);
 
 // ----- Day status: ✓ marks are drafts during the day; 最終結算 finalizes the day and books rewards -----
@@ -618,7 +621,7 @@ let editing = null;
 function editRule(id) {
   const r = id ? S.rules.find(x => x.id === id)
     : { id: 'R' + uid(), category: catNames()[0] || '', level: '遵守', text: '', detail: '', days: '', penalty: 0, reward: 0, active: true };
-  editing = { ...r };
+  editing = { ...r, days: isEvent(r.days) ? EVENT : r.days };
   $('ruleSheetTitle').textContent = id ? '編輯規則' : '新增規則';
   renderRuleForm();
   openSheet('ruleSheet');
@@ -634,9 +637,9 @@ function readRuleForm() {
 
 function setRf(field, value) {
   readRuleForm();
-  if (field === 'day' && value === EVENT) editing.days = editing.days === EVENT ? '' : EVENT;
+  if (field === 'day' && value === EVENT) editing.days = isEvent(editing.days) ? '' : EVENT;
   else if (field === 'day') {
-    const set = new Set(editing.days.replace(EVENT, ''));
+    const set = new Set(isEvent(editing.days) ? '' : editing.days);
     set.has(value) ? set.delete(value) : set.add(value);
     editing.days = [...WEEK].filter(w => set.has(w)).join('');
   } else editing[field] = value;
@@ -656,8 +659,8 @@ function renderRuleForm() {
       ? `<div class="seg">${catNames().map((c, i) => `<button class="${r.category === c ? 'on' : ''}" onclick="setCat(${i})">${esc(c)}</button>`).join('')}</div>`
       : '<span class="muted">還沒有類別，請先到設定的「類別」新增</span>')
     + `<span class="lbl">等級</span>${seg('level', LEVELS.map(l => [l[0], l[1]]), r.level)}`
-    + `<span class="lbl">適用的日子（都不選＝每天；特＝事件型：不排定，有發生才勾或記違規）</span><div class="seg">${[...WEEK, EVENT].map(w =>
-      `<button class="${r.days.includes(w) ? 'on' : ''}" onclick="setRf('day', '${w}')">${w}</button>`).join('')}</div>`
+    + `<span class="lbl">適用的日子（都不選＝每天；事件型＝不排定，有發生才勾或記違規）</span><div class="seg">${[...WEEK, EVENT].map(w =>
+      `<button class="${(w === EVENT ? isEvent(r.days) : !isEvent(r.days) && r.days.includes(w)) ? 'on' : ''}" onclick="setRf('day', '${w}')">${w}</button>`).join('')}</div>`
     + `<span class="lbl">每次違規罰金（NT$，0＝不罰）</span><input class="field" id="rfPenalty" type="number" inputmode="numeric" min="0" value="${r.penalty || 0}">`
     + `<span class="lbl">做到獎勵（NT$，最終結算時 ✓ 才入帳，0＝無）</span><input class="field" id="rfReward" type="number" inputmode="numeric" min="0" value="${r.reward || 0}">`
     + `<span class="lbl">狀態</span>${seg('active', [['true', '啟用'], ['false', '停用']], String(r.active))}`;
