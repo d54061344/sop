@@ -52,7 +52,8 @@ const catNames = () => {
   S.rules.forEach(r => { if (r.category && !names.includes(r.category)) names.push(r.category); });
   return names;
 };
-const daysLabel = d => (d ? '週' + d : '每天');
+const EVENT = '特'; // days value for event-type rules: never scheduled, ✓ optional, violations logged when they happen
+const daysLabel = d => (d === EVENT ? '事件型' : d ? '週' + d : '每天');
 const signed = v => (v >= 0 ? `+$${v}` : `−$${-v}`);
 
 // ----- Day status: ✓ marks are drafts during the day; 最終結算 finalizes the day and books rewards -----
@@ -60,7 +61,7 @@ const isFinal = d => S.checkins.some(c => c.date === d && !c.draft);
 const finalDates = () => new Set(S.checkins.filter(c => !c.draft).map(c => c.date));
 const loggedOn = (id, d) => S.logs.some(l => l.ruleId === id && l.date === d);
 const dayRules = d => S.rules.filter(r => r.active && appliesOn(r, d)); // required at 最終結算
-const optRules = d => S.rules.filter(r => r.active && !appliesOn(r, d));  // not scheduled that day: ✓ optional
+const optRules = d => S.rules.filter(r => r.active && !appliesOn(r, d));  // unscheduled that day or event-type: ✓ optional
 const realCk = cs => cs.filter(c => !c.draft && c.ruleId !== BONUS_ID); // finalized per-rule rows
 const sumFine = logs => logs.reduce((s, l) => s + (Number(l.penalty) || 0), 0);
 const sumReward = cs => cs.filter(c => !c.draft && c.ok).reduce((s, c) => s + (Number(c.reward) || 0), 0);
@@ -318,7 +319,7 @@ function finalItems(d) {
     return { ruleId: r.id, ruleText: r.text, ok, late, draft: false, reward: ok ? Number(r.reward) || 0 : 0 };
   };
   const required = dayRules(d).map(row);
-  const items = required.concat(optRules(d).filter(r => ruleStatus(r.id, d) === 'ok').map(row));
+  const items = required.concat(optRules(d).filter(r => ruleStatus(r.id, d)).map(row));
   const bonus = Number(S.settings.bonus) || 0;
   if (bonus && required.length && required.every(x => x.ok)) items.push({ ruleId: BONUS_ID, ruleText: '全勤獎勵', ok: true, late, draft: false, reward: bonus });
   return items;
@@ -339,11 +340,11 @@ function renderCk() {
     const st = ruleStatus(c.ruleId, d), text = (S.rules.find(r => r.id === c.ruleId) || { text: c.ruleText }).text;
     return `<div class="ck"><span class="txt">${esc(text)}${fin && c.reward ? `<span class="meta">獎勵 $${c.reward}</span>` : ''}</span>`
       + `<button class="tg y ${st === 'ok' ? 'on' : ''}" ${fin ? 'disabled' : ''} onclick="ckToggle('${c.ruleId}')">✓</button>`
-      + (opt ? '' : `<button class="tg n ${st === 'x' ? 'on' : ''}" ${fin ? 'disabled' : ''} onclick="ckMiss('${c.ruleId}')">✗</button>`) + '</div>';
+      + (opt && st !== 'x' ? '' : `<button class="tg n ${st === 'x' ? 'on' : ''}" ${fin ? 'disabled' : ''} onclick="ckMiss('${c.ruleId}')">✗</button>`) + '</div>';
   };
   const opts = fin ? [] : optRules(d).map(r => ({ ruleId: r.id, ruleText: r.text }));
   $('ckList').innerHTML = (rows.map(c => line(c, false)).join('') || '<p class="muted">這天沒有排定的規則。</p>')
-    + (opts.length ? `<div class="muted" style="margin:14px 0 2px">這天沒排定（選填，勾了也算獎勵）</div>${opts.map(c => line(c, true)).join('')}` : '');
+    + (opts.length ? `<div class="muted" style="margin:14px 0 2px">這天沒排定／事件型（選填；有發生且做到才勾，違規照常記）</div>${opts.map(c => line(c, true)).join('')}` : '');
   const left = fin ? 0 : rows.filter(c => !ruleStatus(c.ruleId, d)).length;
   const bonusRow = S.checkins.find(c => c.date === d && !c.draft && c.ruleId === BONUS_ID);
   $('ckInfo').textContent = fin
@@ -371,7 +372,7 @@ function markRestOk() {
 
 function saveCheckin() {
   const d = ckDate, rs = dayRules(d);
-  if (!rs.length && !optRules(d).some(r => ruleStatus(r.id, d) === 'ok')) return toast('這天沒有排定的規則，也沒有勾選任何項目');
+  if (!rs.length && !optRules(d).some(r => ruleStatus(r.id, d))) return toast('這天沒有排定的規則，也沒有勾選任何項目');
   const left = rs.filter(r => !ruleStatus(r.id, d)).length;
   if (left) return toast(`還有 ${left} 條沒標記`);
   const items = finalItems(d), earned = items.reduce((s, x) => s + x.reward, 0);
@@ -633,8 +634,9 @@ function readRuleForm() {
 
 function setRf(field, value) {
   readRuleForm();
-  if (field === 'day') {
-    const set = new Set(editing.days);
+  if (field === 'day' && value === EVENT) editing.days = editing.days === EVENT ? '' : EVENT;
+  else if (field === 'day') {
+    const set = new Set(editing.days.replace(EVENT, ''));
     set.has(value) ? set.delete(value) : set.add(value);
     editing.days = [...WEEK].filter(w => set.has(w)).join('');
   } else editing[field] = value;
@@ -654,7 +656,7 @@ function renderRuleForm() {
       ? `<div class="seg">${catNames().map((c, i) => `<button class="${r.category === c ? 'on' : ''}" onclick="setCat(${i})">${esc(c)}</button>`).join('')}</div>`
       : '<span class="muted">還沒有類別，請先到設定的「類別」新增</span>')
     + `<span class="lbl">等級</span>${seg('level', LEVELS.map(l => [l[0], l[1]]), r.level)}`
-    + `<span class="lbl">適用的日子（可勾 ✓、結算時列出；都不選＝每天）</span><div class="seg">${[...WEEK].map(w =>
+    + `<span class="lbl">適用的日子（都不選＝每天；特＝事件型：不排定，有發生才勾或記違規）</span><div class="seg">${[...WEEK, EVENT].map(w =>
       `<button class="${r.days.includes(w) ? 'on' : ''}" onclick="setRf('day', '${w}')">${w}</button>`).join('')}</div>`
     + `<span class="lbl">每次違規罰金（NT$，0＝不罰）</span><input class="field" id="rfPenalty" type="number" inputmode="numeric" min="0" value="${r.penalty || 0}">`
     + `<span class="lbl">做到獎勵（NT$，最終結算時 ✓ 才入帳，0＝無）</span><input class="field" id="rfReward" type="number" inputmode="numeric" min="0" value="${r.reward || 0}">`
